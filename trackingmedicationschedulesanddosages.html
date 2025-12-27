@@ -1,0 +1,363 @@
+
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Medication Schedule & Dosage Tracker</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;max-width:1100px;margin:0 auto}
+    body{padding:18px;background:#f6f8fb;color:#0b1a2b}
+    header{display:flex;justify-content:space-between;align-items:center}
+    h1{margin:0 0 8px;font-size:1.4rem}
+    .card{background:#fff;border-radius:10px;padding:12px;margin:12px 0;box-shadow:0 6px 18px rgba(11,26,43,0.06)}
+    form .row{display:flex;gap:8px;flex-wrap:wrap}
+    label{display:block;font-size:0.85rem;margin-bottom:6px}
+    input,select,textarea,button{padding:8px;border-radius:6px;border:1px solid #d7e0ea;background:#fff}
+    table{width:100%;border-collapse:collapse;margin-top:10px}
+    th,td{padding:10px;border-bottom:1px solid #eef3f8;text-align:left;font-size:0.95rem}
+    .btn{cursor:pointer;border:none;background:#075985;color:#fff;padding:8px 12px;border-radius:8px}
+    .btn.secondary{background:#e6eef8;color:#075985}
+    .pill{display:inline-block;padding:6px 10px;border-radius:999px;background:#eef7ff;color:#044b84;font-weight:600;font-size:0.85rem}
+    .tiny{font-size:0.8rem;color:#567}
+    .muted{color:#6c7a86}
+    .taken{background:#ecffef}
+    .actions button{margin-right:6px}
+    footer{margin-top:18px;font-size:0.85rem;color:#556}
+    @media (max-width:700px){
+      .row{flex-direction:column}
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Medication Schedule & Dosage Tracker</h1>
+      <div class="tiny muted">Quickly log meds, schedule doses, track adherence & export history.</div>
+    </div>
+    <div>
+      <span class="pill" id="nextDueBadge">No upcoming doses</span>
+    </div>
+  </header>
+
+  <section class="card">
+    <form id="medForm">
+      <div class="row">
+        <div style="flex:1 1 160px">
+          <label for="name">Medicine name</label>
+          <input id="name" required placeholder="e.g., Metformin" />
+        </div>
+        <div style="flex:0 0 140px">
+          <label for="dose">Dose</label>
+          <input id="dose" placeholder="e.g., 500 mg" />
+        </div>
+        <div style="flex:0 0 160px">
+          <label for="time">Time (HH:MM)</label>
+          <input id="time" type="time" required />
+        </div>
+        <div style="flex:0 0 140px">
+          <label for="freq">Frequency</label>
+          <select id="freq">
+            <option value="once">Once</option>
+            <option value="daily" selected>Daily</option>
+            <option value="every-12">Every 12h</option>
+            <option value="every-8">Every 8h</option>
+            <option value="weekly">Weekly</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="margin-top:8px" class="row">
+        <div style="flex:1">
+          <label for="notes">Notes (optional)</label>
+          <input id="notes" placeholder="e.g., After food, with water"/>
+        </div>
+        <div style="display:flex;align-items:flex-end">
+          <button class="btn" type="submit">Add medication</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h2 style="margin:0;font-size:1.05rem">Upcoming Doses</h2>
+      <div>
+        <button id="exportCSV" class="btn secondary">Export history (CSV)</button>
+        <button id="clearAll" class="btn secondary" title="Remove all (history kept)">Clear current meds</button>
+      </div>
+    </div>
+
+    <table id="upcomingTable" aria-live="polite">
+      <thead>
+        <tr><th>Medicine</th><th>Dose</th><th>When</th><th>Frequency</th><th>Notes</th><th>Action</th></tr>
+      </thead>
+      <tbody id="upcomingTbody">
+        <!-- filled by JS -->
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2 style="margin:0 0 8px 0;font-size:1.05rem">History (taken / skipped)</h2>
+    <table id="historyTable">
+      <thead><tr><th>Time</th><th>Medicine</th><th>Dose</th><th>Result</th><th>Notes</th></tr></thead>
+      <tbody id="historyTbody"></tbody>
+    </table>
+  </section>
+
+  <footer>
+    <div class="tiny">Tip: allow browser notifications for reminders (HTTPS required). Data stored in your browser only.</div>
+  </footer>
+
+<script>
+/*
+Simple medication tracker using localStorage.
+Structure:
+- meds: [{id,name,dose,time,freq,notes}]
+- history: [{timestamp, medId, name, dose, result ('taken'|'skipped'), notes}]
+*/
+const LS_KEY = 'medTracker.v1';
+const notifBadge = document.getElementById('nextDueBadge');
+
+function loadState(){
+  try{
+    return JSON.parse(localStorage.getItem(LS_KEY)) || {meds:[], history:[]};
+  } catch(e){ return {meds:[], history:[]}; }
+}
+function saveState(state){ localStorage.setItem(LS_KEY, JSON.stringify(state)); }
+
+function uid(){ return Math.random().toString(36).slice(2,9); }
+
+function parseTimeHHMM(hhmm){
+  const [h,m] = hhmm.split(':').map(n=>parseInt(n,10));
+  return {h,m};
+}
+
+function nextOccurrenceTodayOrFuture(timeObj, freq){
+  // returns Date of next occurrence >= now based on hh:mm and simple freq handling
+  const now = new Date();
+  const d = new Date(now);
+  d.setHours(timeObj.h, timeObj.m, 0, 0);
+  if(d < now){
+    // in future based on freq
+    if(freq === 'daily' || freq === 'once') d.setDate(d.getDate() + 1);
+    else if(freq === 'every-12') d.setHours(d.getHours() + 12);
+    else if(freq === 'every-8') d.setHours(d.getHours() + 8);
+    else if(freq === 'weekly') d.setDate(d.getDate() + 7);
+    else d.setDate(d.getDate() + 1);
+  }
+  return d;
+}
+
+function render(){
+  const state = loadState();
+  const tbody = document.getElementById('upcomingTbody');
+  tbody.innerHTML = '';
+
+  // build upcoming items with next time
+  const upcoming = state.meds.map(m => {
+    const t = parseTimeHHMM(m.time);
+    const next = nextOccurrenceTodayOrFuture(t,m.freq);
+    return {...m, nextDate: next};
+  }).sort((a,b)=>a.nextDate - b.nextDate);
+
+  // next due badge
+  if(upcoming.length){
+    const next = upcoming[0];
+    const ds = next.nextDate;
+    notifBadge.textContent = `${next.name} at ${ds.toLocaleString()}`;
+  } else {
+    notifBadge.textContent = 'No upcoming doses';
+  }
+
+  for(const m of upcoming){
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${escapeHtml(m.name)}</td>
+      <td>${escapeHtml(m.dose||'—')}</td>
+      <td>${m.nextDate.toLocaleString()}</td>
+      <td>${escapeHtml(m.freq)}</td>
+      <td>${escapeHtml(m.notes||'')}</td>
+      <td class="actions">
+        <button class="btn" data-id="${m.id}" data-action="taken">Mark taken</button>
+        <button class="btn secondary" data-id="${m.id}" data-action="skip">Skip</button>
+        <button class="btn secondary" data-id="${m.id}" data-action="remove">Remove</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  }
+
+  // history
+  const histBody = document.getElementById('historyTbody');
+  histBody.innerHTML = '';
+  for(const h of state.history.slice().reverse()){
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${new Date(h.timestamp).toLocaleString()}</td>
+                    <td>${escapeHtml(h.name)}</td>
+                    <td>${escapeHtml(h.dose||'—')}</td>
+                    <td>${h.result}</td>
+                    <td>${escapeHtml(h.notes||'')}</td>`;
+    if(h.result === 'taken') tr.classList.add('taken');
+    histBody.appendChild(tr);
+  }
+
+  // attach handlers
+  document.querySelectorAll('[data-action]').forEach(btn=>{
+    btn.onclick = (ev)=>{
+      const id = btn.getAttribute('data-id');
+      const action = btn.getAttribute('data-action');
+      if(action === 'taken') recordTaken(id);
+      if(action === 'skip') recordSkip(id);
+      if(action === 'remove') removeMedication(id);
+    };
+  });
+}
+
+function escapeHtml(s){
+  return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function addMedication(med){
+  const state = loadState();
+  med.id = uid();
+  state.meds.push(med);
+  saveState(state);
+  render();
+  scheduleNotifications(); // try to schedule
+}
+
+function removeMedication(id){
+  const state = loadState();
+  state.meds = state.meds.filter(m=>m.id !== id);
+  saveState(state);
+  render();
+}
+
+function recordHistory(entry){
+  const state = loadState();
+  state.history = state.history || [];
+  state.history.push(entry);
+  if(state.history.length > 1000) state.history.shift(); // cap
+  saveState(state);
+  render();
+}
+
+function recordTaken(id){
+  const state = loadState();
+  const med = (state.meds || []).find(m=>m.id===id);
+  if(!med) return;
+  recordHistory({timestamp:Date.now(), medId:id, name:med.name, dose:med.dose, result:'taken', notes:med.notes});
+  // update next time by simply leaving med in list; render will compute next occurrence
+  render();
+}
+
+function recordSkip(id){
+  const state = loadState();
+  const med = (state.meds || []).find(m=>m.id===id);
+  if(!med) return;
+  recordHistory({timestamp:Date.now(), medId:id, name:med.name, dose:med.dose, result:'skipped', notes:med.notes});
+  render();
+}
+
+function exportCSV(){
+  const state = loadState();
+  const rows = [['timestamp','medicine','dose','result','notes']];
+  for(const r of state.history){
+    rows.push([new Date(r.timestamp).toISOString(), r.name, r.dose || '', r.result, (r.notes||'')]);
+  }
+  const csv = rows.map(r=>r.map(cell => `"${String(cell).replace(/"/g,'""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], {type:'text/csv'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'med-history.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/* Simple notification scheduler: checks upcoming every minute while page open.
+   Note: Notifications require permission and secure context (https or localhost). */
+let notifTimer = null;
+function scheduleNotifications(){
+  if(notifTimer) clearInterval(notifTimer);
+  const check = () => {
+    const state = loadState();
+    const now = new Date();
+    for(const m of state.meds){
+      const t = parseTimeHHMM(m.time);
+      // compute immediate upcoming time (within 60s window)
+      const occ = nextOccurrenceTodayOrFuture(t, m.freq);
+      const diff = occ - now;
+      if(diff >= 0 && diff < 61_000){ // within next 61s
+        showNotification(`Time to take ${m.name}`, `${m.dose || ''} — ${m.notes || ''}`);
+        // record a "reminder" history entry (not marking as taken)
+        recordHistory({timestamp:Date.now(), medId:m.id, name:m.name, dose:m.dose, result:'reminder', notes:'auto reminder'});
+      }
+    }
+  };
+  check();
+  notifTimer = setInterval(check, 30_000); // every 30s
+}
+
+function showNotification(title, body){
+  if(!("Notification" in window)) return;
+  if(Notification.permission === 'granted'){
+    try{
+      new Notification(title, {body});
+    }catch(e){
+      console.warn('Notification error',e);
+    }
+  } else if(Notification.permission !== 'denied'){
+    Notification.requestPermission().then(p=>{
+      if(p === 'granted') new Notification(title,{body});
+    });
+  }
+}
+
+/* Bind form */
+document.getElementById('medForm').addEventListener('submit', e=>{
+  e.preventDefault();
+  const name = document.getElementById('name').value.trim();
+  const dose = document.getElementById('dose').value.trim();
+  const time = document.getElementById('time').value;
+  const freq = document.getElementById('freq').value;
+  const notes = document.getElementById('notes').value.trim();
+  if(!name || !time) return alert('Please enter at least medicine name and time.');
+  addMedication({name,dose,time,freq,notes});
+  e.target.reset();
+});
+
+/* Attach buttons */
+document.getElementById('exportCSV').addEventListener('click', exportCSV);
+document.getElementById('clearAll').addEventListener('click', ()=>{
+  if(!confirm('Remove all current medications? History will be kept.')) return;
+  const state = loadState();
+  state.meds = [];
+  saveState(state);
+  render();
+});
+
+/* friendly sample data on first run */
+(function firstRunSetup(){
+  const state = loadState();
+  if((state.meds || []).length === 0 && (state.history || []).length === 0){
+    // add two sample meds (only for initial view)
+    state.meds = [
+      {id:uid(), name:'Metformin', dose:'500 mg', time:(new Date(Date.now()+60000)).toTimeString().slice(0,5), freq:'daily', notes:'With breakfast'},
+      {id:uid(), name:'Atorvastatin', dose:'20 mg', time:(new Date(Date.now()+120000)).toTimeString().slice(0,5), freq:'daily', notes:'Take at night'}
+    ];
+    state.history = [];
+    saveState(state);
+  }
+})();
+
+/* initialize */
+render();
+scheduleNotifications();
+</script>
+</body>
+</html>
